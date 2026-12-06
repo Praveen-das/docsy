@@ -97,11 +97,10 @@ function createStreamCallbacks({
   return {
     onTyping: () => {
       if (get().activeConversationId === convId) {
-        set({
+        set((s) => ({
           isLoadingAi: false,
-          isAiTyping: true,
-          streamingContent: null,
-        });
+          isAiTyping: !s.streamingContent,
+        }));
       }
     },
 

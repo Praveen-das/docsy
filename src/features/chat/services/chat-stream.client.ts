@@ -93,8 +93,77 @@ async function consumeStreamReader(
   return fullText;
 }
 
+const MAX_RESUME_ATTEMPTS = 2;
+
+function isNonRetryableHttpError(err: unknown): boolean {
+  if (!axios.isAxiosError(err) || !err.response) return false;
+  return err.response.status >= 400 && err.response.status < 500;
+}
+
+function waitForReconnect(attempt: number): Promise<void> {
+  const delayMs = attempt * 1000;
+  if (typeof window === "undefined" || navigator.onLine) {
+    return new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("online", finish);
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, 20_000);
+    window.addEventListener("online", finish, { once: true });
+  });
+}
+
+async function readRealtimeResumeStream({
+  convId,
+  streamChannelId,
+  onTyping,
+  onChunk,
+}: {
+  convId: string;
+  streamChannelId: string;
+  onTyping: () => void;
+  onChunk: (accumulatedText: string) => void;
+}): Promise<string> {
+  const res = await api.get<ReadableStream<Uint8Array>>(
+    `/api/conversations/${convId}/messages/stream?id=${streamChannelId}`,
+    {
+      responseType: "stream",
+      adapter: "fetch",
+    }
+  );
+  return consumeStreamReader(res.data, onTyping, onChunk);
+}
+
+async function resumeWithRetries(
+  params: {
+    convId: string;
+    streamChannelId: string;
+    onTyping: () => void;
+    onChunk: (accumulatedText: string) => void;
+  },
+  startAttempt: number
+): Promise<string> {
+  for (let attempt = startAttempt; attempt <= MAX_RESUME_ATTEMPTS; attempt++) {
+    try {
+      if (attempt > 0) await waitForReconnect(attempt);
+      return await readRealtimeResumeStream(params);
+    } catch (err: unknown) {
+      if (isNonRetryableHttpError(err) || attempt === MAX_RESUME_ATTEMPTS) {
+        throw err;
+      }
+    }
+  }
+  throw new Error("Exhausted stream resume attempts");
+}
+
 /**
- * Executes a durable chat stream via SSE and triggers the background workflow in parallel.
+ * Streams chat directly from POST and falls back to Upstash Realtime resume on mid-stream drops.
  */
 export async function streamChatResponse({
   convId,
@@ -110,21 +179,17 @@ export async function streamChatResponse({
   onComplete,
   onError,
 }: StreamChatParams): Promise<void> {
+  let streamOpened = false;
+
   try {
     const token = await getOrFetchToken(convId);
     if (!token) {
       throw new Error("Unable to acquire conversation authorization token");
     }
 
-    const [res] = await Promise.all([
-      api.get<ReadableStream<Uint8Array>>(
-        `/api/conversations/${convId}/messages/stream?id=${streamChannelId}`,
-        {
-          responseType: "stream",
-          adapter: "fetch",
-        }
-      ),
-      api.post(`/api/conversations/${convId}/messages/stream`, {
+    const res = await api.post<ReadableStream<Uint8Array>>(
+      `/api/conversations/${convId}/messages/stream`,
+      {
         messageId: assistantMessageId,
         streamChannelId,
         conversationId: convId,
@@ -133,19 +198,37 @@ export async function streamChatResponse({
         skipUserPersistence,
         replaceAssistantMessageId,
         customPrompt,
-      }),
-    ]);
+      },
+      {
+        responseType: "stream",
+        adapter: "fetch",
+      }
+    );
 
+    streamOpened = true;
     const fullText = await consumeStreamReader(res.data, onTyping, onChunk);
     onComplete(fullText);
   } catch (err: unknown) {
+    if (streamOpened && !isNonRetryableHttpError(err)) {
+      try {
+        const resumedText = await resumeWithRetries(
+          { convId, streamChannelId, onTyping, onChunk },
+          1
+        );
+        onComplete(resumedText);
+        return;
+      } catch (resumeErr: unknown) {
+        err = resumeErr;
+      }
+    }
+
     console.error("Stream error in chat client:", err);
     onError(extractStreamErrorMessage(err));
   }
 }
 
 /**
- * Resumes an existing durable chat stream without re-triggering the background workflow.
+ * Resumes an existing durable chat stream without re-triggering generation.
  */
 export async function resumeChatStream({
   convId,
@@ -156,15 +239,10 @@ export async function resumeChatStream({
   onError,
 }: ResumeChatStreamParams): Promise<void> {
   try {
-    const res = await api.get<ReadableStream<Uint8Array>>(
-      `/api/conversations/${convId}/messages/stream?id=${streamChannelId}`,
-      {
-        responseType: "stream",
-        adapter: "fetch",
-      }
+    const fullText = await resumeWithRetries(
+      { convId, streamChannelId, onTyping, onChunk },
+      0
     );
-
-    const fullText = await consumeStreamReader(res.data, onTyping, onChunk);
     onComplete(fullText);
   } catch (err: unknown) {
     console.error("Resume stream error in chat client:", err);

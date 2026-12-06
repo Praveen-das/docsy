@@ -3,7 +3,7 @@ import { downloadPdf } from "@/lib/storage";
 import { extractTextFromPdf } from "@/lib/pdf-parser";
 import { chunkText } from "@/lib/chunking";
 import { embedDocuments } from "@/lib/embeddings";
-import { upsertVectors, type VectorRecord } from "@/lib/pinecone";
+import { upsertVectors, type VectorRecord } from "@/lib/vectors";
 import { getDocumentById, updateDocumentStatus } from "@/services/document.service";
 import { logger } from "@/lib/logger";
 
@@ -94,7 +94,7 @@ export const { POST } = serve<ProcessDocumentPayload>(
       return embeddings;
     });
 
-    // Step 5: Upsert vectors to Pinecone
+    // Step 5: Upsert vectors to pgvector
     await context.run("upsert-vectors", async () => {
       const vectors: VectorRecord[] = chunks.map((chunk, i) => ({
         id: `${documentId}-chunk-${chunk.chunkIndex}`,

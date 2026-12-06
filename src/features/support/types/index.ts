@@ -24,7 +24,7 @@ export const FAQ_DATA: FAQItem[] = [
     category: "ai",
     question: "How does Docsy ground its answers and prevent hallucinations?",
     answer:
-      "Docsy utilizes a hybrid Retrieval-Augmented Generation (RAG) architecture. When you ask a question, our high-dimensional embeddings search your document vectors in Pinecone. The most relevant snippets are synthesized with Gemini 2.5 Flash and Groq models with strict source citation badges. Every answer includes verifiable page numbers and text excerpts.",
+      "Docsy utilizes a hybrid Retrieval-Augmented Generation (RAG) architecture. When you ask a question, our high-dimensional embeddings search your document vectors in PostgreSQL (pgvector). The most relevant snippets are synthesized with Gemini and Groq models with strict source citation badges. Every answer includes verifiable page numbers and text excerpts.",
     helpfulCount: 88,
     unhelpfulCount: 2,
     tags: ["accuracy", "rag", "hallucination", "citations"],

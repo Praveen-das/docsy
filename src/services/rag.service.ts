@@ -1,5 +1,5 @@
 import { embedQuery } from "@/lib/embeddings";
-import { queryVectors } from "@/lib/pinecone";
+import { queryVectors } from "@/lib/vectors";
 import { buildContextBlock, buildSystemPrompt, buildPromptMessages } from "@/lib/prompt-templates";
 import { logger } from "@/lib/logger";
 import { elapsedMs } from "@/lib/profiler";
@@ -21,7 +21,7 @@ export interface RAGResult {
 }
 
 /**
- * Full RAG pipeline: embed query → Pinecone retrieval → context construction → prompt assembly.
+ * Full RAG pipeline: embed query → pgvector retrieval → context construction → prompt assembly.
  *
  * @param userId - Authenticated user ID (for logging/auditing)
  * @param query - User's question
@@ -65,12 +65,12 @@ export async function executeRAG(
   console.timeEnd("\x1b[1;96m🧠 [Embed the query]\x1b[0m");
   const embedQueryMs = elapsedMs(tEmbed);
 
-  // Step 2: Search Pinecone scoped to the document namespace
-  const tPinecone = performance.now();
-  console.time("\x1b[1;96m🧠 [Search Pinecone]\x1b[0m");
+  // Step 2: Search pgvector scoped to the document
+  const tVector = performance.now();
+  console.time("\x1b[1;96m🧠 [Search pgvector]\x1b[0m");
   const matches = await queryVectors(documentId, queryVector, topK);
-  console.timeEnd("\x1b[1;96m🧠 [Search Pinecone]\x1b[0m");
-  const queryVectorsMs = elapsedMs(tPinecone);
+  console.timeEnd("\x1b[1;96m🧠 [Search pgvector]\x1b[0m");
+  const queryVectorsMs = elapsedMs(tVector);
 
   // Step 3: Extract context chunks directly from matches (zero DB lookups required)
   const contextChunks = matches.map((match) => ({

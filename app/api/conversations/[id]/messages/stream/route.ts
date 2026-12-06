@@ -1,12 +1,9 @@
 import { auth } from "@clerk/nextjs/server";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import { createRealtimeStream, getStreamHeaders } from "@/lib/stream-reader";
-import { workflowHandler } from "@/services/chat-workflow.handler";
-import { verifyChatPreflight } from "@/services/chat.service";
-import { triggerChatWorkflow } from "@/lib/workflow";
+import { createDirectChatStream, verifyChatPreflight } from "@/services/chat.service";
 import { chatStreamSchema } from "@/lib/validations/chat.schema";
-import { logger } from "@/lib/logger";
 import type { ChatWorkflowPayload } from "@/types/chat.types";
 
 interface RouteParams {
@@ -45,22 +42,11 @@ export const GET = async (req: Request) => {
 /**
  * POST /api/conversations/:id/messages/stream
  *
- * Route entrypoint:
- * - Client Browser Invocations: Authenticated via Clerk, preflight validated, quota-checked.
- *   Returns immediate 401/429/400 HTTP status on validation failure before ever invoking QStash.
- * - QStash Webhook Callbacks: Pass directly to workflowHandler with upstash-signature verification.
+ * Authenticates via Clerk, verifies conversation capability token + daily quota,
+ * then streams tokens directly while mirroring to Upstash Realtime & DB in after().
  */
 export const POST = async (request: Request, { params }: RouteParams) => {
-  // 1. QStash internal callbacks bypass auth and go straight to the workflow handler
-  const isQStashCallback =
-    request.headers.has("upstash-signature") ||
-    request.headers.has("Upstash-Signature");
-
-  if (isQStashCallback) {
-    return workflowHandler(request);
-  }
-
-  // 2. Authenticate user via Clerk
+  // 1. Authenticate user via Clerk
   const { userId } = await auth();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -114,7 +100,7 @@ export const POST = async (request: Request, { params }: RouteParams) => {
     );
   }
 
-  // 5. Construct verified payload and dispatch durable workflow via QStash
+  // 5. Stream directly in POST response while mirroring to Realtime & DB in after()
   const verifiedPayload: ChatWorkflowPayload = {
     messageId,
     streamChannelId,
@@ -128,20 +114,8 @@ export const POST = async (request: Request, { params }: RouteParams) => {
     customPrompt,
   };
 
-  try {
-    const { workflowRunId } = await triggerChatWorkflow(request, conversationId, verifiedPayload);
+  const { stream, backgroundWork } = createDirectChatStream(verifiedPayload);
+  after(backgroundWork);
 
-    return NextResponse.json({ success: true, workflowRunId, messageId });
-  } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    logger.error("chat.workflow_trigger_failed", {
-      conversationId,
-      messageId,
-      error: errorMsg,
-    });
-    return NextResponse.json(
-      { error: "Failed to trigger chat workflow", details: errorMsg },
-      { status: 500 },
-    );
-  }
+  return new Response(stream, { headers: getStreamHeaders(false) });
 };

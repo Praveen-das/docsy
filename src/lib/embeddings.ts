@@ -1,7 +1,7 @@
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { defaultEmbeddingSettingsMiddleware, embed, embedMany, wrapEmbeddingModel } from "ai";
 
-// Matches Pinecone index dimension
+// Matches pgvector embedding column dimension (1024)
 const EMBEDDING_DIMENSIONS = 1024;
 const EMBEDDING_MODEL_ID = "gemini-embedding-001" as const;
 
@@ -42,7 +42,7 @@ const optimizedGoogleModel = () => {
 
 /**
  * Embed multiple text chunks (batch).
- * Returns an array of 1024-dimensional vectors matching Pinecone index config.
+ * Returns an array of 1024-dimensional vectors matching pgvector column config.
  */
 export async function embedDocuments(texts: string[]): Promise<number[][]> {
   if (!texts || texts.length === 0) return [];
@@ -60,7 +60,7 @@ export async function embedDocuments(texts: string[]): Promise<number[][]> {
 
 /**
  * Embed a single query string.
- * Returns a single 1024-dimensional vector matching Pinecone index config.
+ * Returns a single 1024-dimensional vector matching pgvector column config.
  */
 export async function embedQuery(text: string): Promise<number[]> {
   const google = getGoogleClient();

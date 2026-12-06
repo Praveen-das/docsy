@@ -2,7 +2,7 @@ import { db } from "@/db";
 import { documents } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { deletePdf, deletePdfs, verifyFileExists } from "@/lib/storage";
-import { deleteDocumentVectors } from "@/lib/pinecone";
+import { deleteDocumentVectors } from "@/lib/vectors";
 import { triggerProcessingWorkflow } from "@/lib/workflow";
 import { logger } from "@/lib/logger";
 import { invalidateCache } from "@/lib/cache";

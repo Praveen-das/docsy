@@ -49,6 +49,9 @@ export function createRealtimeStream(
         }
       };
 
+      // Flush HTTP response headers immediately instead of waiting for the first workflow chunk or 15s heartbeat.
+      safeEnqueue(isSSE ? ": connected\n\n" : encoder.encode("\0"));
+
       // Send a keep-alive every 15s to prevent undici body timeout
       // during the idle gap between stream open and first AI token
       const heartbeat = setInterval(() => {
