@@ -24,6 +24,7 @@
     "@clerk/nextjs": "^7.9.1",
     "@langchain/core": "^1.2.9",
     "@langchain/textsplitters": "^1.0.1",
+    "@next/env": "16.3.4",
     "@pinecone-database/pinecone": "^5.1.2",
     "@react-spring/web": "^10.1.2",
     "@react-three/fiber": "^9.7.0",
