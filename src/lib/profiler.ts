@@ -12,6 +12,10 @@ const TIMERS = {
 
 export type TimerKey = keyof typeof TIMERS;
 
+export function elapsedMs(start: number): number {
+  return Number((performance.now() - start).toFixed(1));
+}
+
 /**
  * Utility to run an operation while logging its execution duration with a colored ANSI timer badge.
  * Supports both synchronous and asynchronous functions.

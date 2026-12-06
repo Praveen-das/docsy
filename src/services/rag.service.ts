@@ -2,6 +2,13 @@ import { embedQuery } from "@/lib/embeddings";
 import { queryVectors } from "@/lib/pinecone";
 import { buildContextBlock, buildSystemPrompt, buildPromptMessages } from "@/lib/prompt-templates";
 import { logger } from "@/lib/logger";
+import { elapsedMs } from "@/lib/profiler";
+
+export interface RAGTimings {
+  embedQueryMs: number;
+  queryVectorsMs: number;
+  totalMs: number;
+}
 
 export interface RAGResult {
   contextBlock: string;
@@ -10,6 +17,7 @@ export interface RAGResult {
     role: "user" | "assistant";
     content: string;
   }>;
+  timings: RAGTimings;
 }
 
 /**
@@ -29,6 +37,7 @@ export async function executeRAG(
   topK = 5,
   customPrompt?: string | Promise<string | undefined>,
 ): Promise<RAGResult> {
+  const tStart = performance.now();
   const documentId = Array.isArray(documentIdOrIds) ? documentIdOrIds[0] : documentIdOrIds;
 
   logger.info("rag.started", {
@@ -45,18 +54,23 @@ export async function executeRAG(
       contextBlock: "",
       systemPrompt: buildSystemPrompt("", customPrompt),
       promptMessages: buildPromptMessages(conversationHistory, query),
+      timings: { embedQueryMs: 0, queryVectorsMs: 0, totalMs: elapsedMs(tStart) },
     };
   }
 
   // Step 1: Embed the query
+  const tEmbed = performance.now();
   console.time("\x1b[1;96m🧠 [Embed the query]\x1b[0m");
   const queryVector = await embedQuery(query);
   console.timeEnd("\x1b[1;96m🧠 [Embed the query]\x1b[0m");
+  const embedQueryMs = elapsedMs(tEmbed);
 
   // Step 2: Search Pinecone scoped to the document namespace
+  const tPinecone = performance.now();
   console.time("\x1b[1;96m🧠 [Search Pinecone]\x1b[0m");
   const matches = await queryVectors(documentId, queryVector, topK);
   console.timeEnd("\x1b[1;96m🧠 [Search Pinecone]\x1b[0m");
+  const queryVectorsMs = elapsedMs(tPinecone);
 
   // Step 3: Extract context chunks directly from matches (zero DB lookups required)
   const contextChunks = matches.map((match) => ({
@@ -80,5 +94,6 @@ export async function executeRAG(
     contextBlock,
     systemPrompt,
     promptMessages,
+    timings: { embedQueryMs, queryVectorsMs, totalMs: elapsedMs(tStart) },
   };
 }

@@ -8,7 +8,11 @@ import { dispatchChatPipeline } from "@/services/chat.service";
 import { persistMessage, updateMessage } from "@/services/conversation.service";
 import { updateConversationTitleIfDefault } from "@/services/title.service";
 import { logger } from "@/lib/logger";
+import { elapsedMs } from "@/lib/profiler";
 import type { ChatWorkflowPayload } from "@/types/chat.types";
+
+// Only chunk types consumed by createRealtimeStream; skipping reasoning-* and step markers avoids extra Realtime roundtrips.
+const EMITTED_CHUNK_TYPES = new Set<string>(["text-delta", "finish", "error"]);
 
 /**
  * Upstash Workflow definition executing durable AI chat steps.
@@ -59,6 +63,7 @@ const { POST: workflowHandler } = serve<ChatWorkflowPayload>(async (context) => 
   // 1. Durable AI Generation Step
   const generationResult = await context.run("ai-generation", async () => {
     const channel = realtime.channel(channelId);
+    const tStep = performance.now();
 
     try {
       // Emit "typing" in parallel with RAG; awaited before first LLM chunk to keep ordering.
@@ -76,6 +81,7 @@ const { POST: workflowHandler } = serve<ChatWorkflowPayload>(async (context) => 
       });
       await typingEmit;
 
+      const tStream = performance.now();
       const result = streamText({
         model: getChatModel(),
         system: ragResult.systemPrompt,
@@ -88,6 +94,9 @@ const { POST: workflowHandler } = serve<ChatWorkflowPayload>(async (context) => 
       });
 
       let fullText = "";
+      let firstReasoningMs: number | null = null;
+      let firstTextMs: number | null = null;
+      let reasoningChunksSkipped = 0;
       const reader = stream.getReader();
 
       try {
@@ -95,13 +104,31 @@ const { POST: workflowHandler } = serve<ChatWorkflowPayload>(async (context) => 
           const { done, value: chunk } = await reader.read();
           if (done) break;
 
-          if (chunk.type === "text-delta" && "delta" in chunk) {
-            fullText += chunk.delta;
+          if (chunk.type === "reasoning-delta") {
+            reasoningChunksSkipped++;
+            if (firstReasoningMs === null) firstReasoningMs = elapsedMs(tStream);
+          } else if (chunk.type === "text-delta") {
+            if (firstTextMs === null) firstTextMs = elapsedMs(tStream);
+            if ("delta" in chunk) fullText += chunk.delta;
           }
+
+          if (!EMITTED_CHUNK_TYPES.has(chunk.type)) continue;
           await channel.emit("ai.chunk", chunk);
         }
       } finally {
         reader.releaseLock();
+        logger.info("chat.stage_timings", {
+          conversationId,
+          messageId,
+          embedQueryMs: ragResult.timings.embedQueryMs,
+          queryVectorsMs: ragResult.timings.queryVectorsMs,
+          ragTotalMs: ragResult.timings.totalMs,
+          streamToFirstReasoningMs: firstReasoningMs,
+          streamToFirstTextMs: firstTextMs,
+          reasoningChunksSkipped,
+          streamTotalMs: elapsedMs(tStream),
+          stepBeforePersistMs: elapsedMs(tStep),
+        });
       }
 
       // Persist or in-place update assistant message in database
