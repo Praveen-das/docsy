@@ -23,6 +23,9 @@ importers:
       '@langchain/textsplitters':
         specifier: ^1.0.1
         version: 1.0.2(@langchain/core@1.5.2)
+      '@next/env':
+        specifier: 16.3.4
+        version: 16.3.4
       '@pinecone-database/pinecone':
         specifier: ^5.1.2
         version: 5.1.2
