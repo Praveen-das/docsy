@@ -18,6 +18,13 @@ function getIndexName(): string {
   return process.env.PINECONE_INDEX || "docsy-index";
 }
 
+function getNamespaceIndex(documentId: string) {
+  const client = getPineconeClient();
+  // Passing PINECONE_HOST skips the cold-start describeIndex control-plane roundtrip.
+  const host = process.env.PINECONE_HOST?.trim() || undefined;
+  return client.index<VectorMetadata>(getIndexName(), host).namespace(documentId);
+}
+
 export interface VectorMetadata extends RecordMetadata {
   documentId: string;
   page: number;
@@ -39,8 +46,7 @@ export async function upsertVectors(
   documentId: string,
   vectors: VectorRecord[]
 ): Promise<void> {
-  const client = getPineconeClient();
-  const index = client.index(getIndexName()).namespace(documentId);
+  const index = getNamespaceIndex(documentId);
 
   // Pinecone batch limit is typically 100 vectors per upsert
   const BATCH_SIZE = 100;
@@ -65,8 +71,7 @@ export async function queryVectors(
     metadata: VectorMetadata;
   }>
 > {
-  const client = getPineconeClient();
-  const index = client.index(getIndexName()).namespace(documentId);
+  const index = getNamespaceIndex(documentId);
 
   const result = await index.query({
     vector: queryVector,
@@ -88,6 +93,5 @@ export async function queryVectors(
 export async function deleteDocumentVectors(
   documentId: string
 ): Promise<void> {
-  const client = getPineconeClient();
-  await client.index(getIndexName()).namespace(documentId).deleteAll();
+  await getNamespaceIndex(documentId).deleteAll();
 }
