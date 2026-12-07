@@ -1,16 +1,34 @@
 "use client";
 
 import React from "react";
-import { SpringValue } from "@react-spring/web";
-import { GradientOrb } from "@/components/ui/gradient-orb";
+import { GradientOrb, type GradientOrbConfig } from "@/components/ui/gradient-orb";
+
+const ORB_CONFIG: GradientOrbConfig = {
+  background: "transparent",
+  hue: 0,
+  rotationSpeed: 0.35,
+  noiseScale: 0.8,
+  innerRadius: 0.45,
+  wobbleStrength: 0.12,
+  wobbleSpeed: 0.8,
+  scaleFactor: 0.9,
+};
+
+const ORB_SPRING = {
+  tension: 50,
+  friction: 10,
+  precision: 0.001,
+};
 
 export interface UploadBackgroundOrbProps {
   mousePos: { x: number; y: number };
   isHovered: boolean;
-  orbScale: SpringValue<number> | number;
+  isDragging: boolean;
 }
 
-export function UploadBackgroundOrb({ mousePos, isHovered, orbScale }: UploadBackgroundOrbProps) {
+export function UploadBackgroundOrb({ mousePos, isHovered, isDragging }: UploadBackgroundOrbProps) {
+  const targetScale = isDragging ? 1.25 : isHovered ? 1.16 : 1.08;
+
   return (
     <div
       aria-hidden="true"
@@ -21,20 +39,7 @@ export function UploadBackgroundOrb({ mousePos, isHovered, orbScale }: UploadBac
       }}
       className="absolute -inset-10 sm:-inset-20 lg:-inset-24 pointer-events-none z-0 overflow-hidden flex items-center justify-center opacity-90"
     >
-      <GradientOrb
-        config={{
-          background: "transparent",
-          hue: 0,
-          rotationSpeed: 0.35,
-          noiseScale: 0.8,
-          innerRadius: 0.45,
-          wobbleStrength: 0.12,
-          wobbleSpeed: 0.8,
-          scaleFactor: 0.9,
-        }}
-        scale={orbScale}
-        className="w-full h-full"
-      />
+      <GradientOrb config={ORB_CONFIG} scale={targetScale} springConfig={ORB_SPRING} className="w-full h-full" />
     </div>
   );
 }

@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useRef, useCallback } from "react";
-import { useSpring } from "@react-spring/web";
 import { useDocumentUpload } from "../hooks/use-document-upload";
 import { UploadOrbitRing } from "./upload-zone/upload-orbit-ring";
 import { UploadBackgroundOrb } from "./upload-zone/upload-background-orb";
@@ -54,16 +53,6 @@ export function AtmosphericUploadZone() {
       }
     };
   }, []);
-
-  // Spring scale for 3D orb
-  const { orbScale } = useSpring({
-    orbScale: isDragging ? 1.25 : isHovered ? 1.16 : 1.08,
-    config: {
-      tension: 50,
-      friction: 10,
-      precision: 0.001,
-    },
-  });
 
   const handleMouseEnter = useCallback(() => {
     setIsHovered(true);
@@ -136,7 +125,7 @@ export function AtmosphericUploadZone() {
       />
 
       {/* 2. Layer 1: Atmospheric Outer Bloom + 3D GLSL Gradient Orb */}
-      <UploadBackgroundOrb mousePos={mousePos} isHovered={isHovered} orbScale={orbScale} />
+      <UploadBackgroundOrb mousePos={mousePos} isHovered={isHovered} isDragging={isDragging} />
 
       {/* 3. Layer 2: Main Dropzone Container & Centered Core Content */}
       <div

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useMemo, useEffect, useState } from "react";
+import { memo, useRef, useMemo, useEffect, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { useSpring, SpringValue } from "@react-spring/web";
@@ -45,40 +45,20 @@ const defaults: Required<GradientOrbConfig> = {
 };
 
 /**
- * GLSL vertex shader — pass-through that outputs clip-space positions
- * directly from a fullscreen triangle in NDC.
+ * GLSL vertex shader — outputs clip-space NDC positions directly and computes
+ * hue-rotated palette colors once per vertex instead of per pixel.
  */
 const vertexShader = /* glsl */ `
-  varying vec2 vUv;
-
-  void main() {
-    vUv = uv;
-    gl_Position = vec4(position.xy, 0.0, 1.0);
-  }
-`;
-
-/**
- * GLSL fragment shader — renders a glowing orb with three noise-mixed colors,
- * hue rotation, breathing pulse, constant rotation, and organic liquid wobbling.
- */
-const fragmentShader = /* glsl */ `
-  precision highp float;
-
-  uniform float iTime;
-  uniform vec3 iResolution;
   uniform float hue;
-  uniform float rot;
-  uniform float noiseScale;
-  uniform float innerRadius;
-  uniform float wobbleStrength;
-  uniform float wobbleSpeed;
-  uniform float uScale;
-  uniform float uJiggle;
-  uniform float uScaleFactor;
 
   varying vec2 vUv;
+  varying vec3 vColor0;
+  varying vec3 vColor1;
+  varying vec3 vColor2;
 
-  // --- YIQ color space hue rotation ---
+  const vec3 baseColor0 = vec3(0.239, 0.353, 1.0);   // blue
+  const vec3 baseColor1 = vec3(0.616, 0.0, 1.0);     // purple
+  const vec3 baseColor2 = vec3(1.0, 0.373, 0.122);   // orange
 
   vec3 rgb2yiq(vec3 c) {
     return vec3(
@@ -104,6 +84,37 @@ const fragmentShader = /* glsl */ `
     yiq.yz = vec2(yiq.y * cosA - yiq.z * sinA, yiq.y * sinA + yiq.z * cosA);
     return yiq2rgb(yiq);
   }
+
+  void main() {
+    vUv = uv;
+    vColor0 = adjustHue(baseColor0, hue);
+    vColor1 = adjustHue(baseColor1, hue);
+    vColor2 = adjustHue(baseColor2, hue);
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+/**
+ * GLSL fragment shader — renders a glowing orb with three noise-mixed colors,
+ * hue rotation, constant rotation, and organic liquid wobbling.
+ */
+const fragmentShader = /* glsl */ `
+  precision highp float;
+
+  uniform float iTime;
+  uniform float uNoiseTime;
+  uniform vec3 iResolution;
+  uniform float rot;
+  uniform float noiseScale;
+  uniform float innerRadius;
+  uniform float wobbleStrength;
+  uniform float uScale;
+  uniform float uScaleFactor;
+
+  varying vec2 vUv;
+  varying vec3 vColor0;
+  varying vec3 vColor1;
+  varying vec3 vColor2;
 
   // --- 3D simplex noise (hash-based) ---
 
@@ -134,17 +145,19 @@ const fragmentShader = /* glsl */ `
     return dot(vec4(31.316), n);
   }
 
-  // --- Orb rendering ---
-
-  vec4 extractAlpha(vec3 colorIn) {
-    float a = max(max(colorIn.r, colorIn.g), colorIn.b);
-    return vec4(colorIn.rgb / (a + 1e-5), a);
+  // Wrap noise Z periodically with a smooth crossfade so coordinates stay bounded forever
+  float snoise3Loop(vec2 xy, float z, float period) {
+    const float blend = 4.0;
+    float n1 = snoise3(vec3(xy, z));
+    float start = period - blend;
+    if (z > start) {
+      float alpha = smoothstep(start, period, z);
+      return mix(n1, snoise3(vec3(xy, z - period)), alpha);
+    }
+    return n1;
   }
 
-  const vec3 baseColor0 = vec3(0.239, 0.353, 1.0);   // blue
-  const vec3 baseColor1 = vec3(0.616, 0.0, 1.0);     // purple
-  const vec3 baseColor2 = vec3(1.0, 0.373, 0.122);   // orange
-  const vec3 baseColor3 = vec3(0.0, 0.0, 0.0);       // black
+  // --- Orb rendering ---
 
   float light1(float intensity, float attenuation, float dist) {
     return intensity / (1.0 + dist * attenuation);
@@ -155,12 +168,15 @@ const fragmentShader = /* glsl */ `
   }
 
   vec4 draw(vec2 uv) {
-    vec3 color0 = adjustHue(baseColor0, hue);
-    vec3 color1 = adjustHue(baseColor1, hue);
-    vec3 color2 = adjustHue(baseColor2, hue);
-    vec3 color3 = adjustHue(baseColor3, hue);
+    // Early-out outside outer/inner smoothstep support to skip noise & trig on empty pixels
+    float rawLen = length(uv);
+    float maxRadius = 1.18 + 0.65 * wobbleStrength;
+    float minRadius = innerRadius * 0.846 - 0.15;
+    if (rawLen > maxRadius || rawLen < minRadius) {
+      return vec4(0.0);
+    }
 
-    float time = iTime * wobbleSpeed;
+    float time = iTime;
     float angle = atan(uv.y, uv.x);
 
     // Multi-harmonic liquid radial wobble (generates organic morphing lobes)
@@ -169,42 +185,26 @@ const fragmentShader = /* glsl */ `
                        + sin(angle * 5.0 + time * 2.2) * 0.08
                        + cos(angle * 4.0 - time * 1.7) * 0.06;
 
-    // High-frequency gelatinous ripple jiggle active during expanding and shrinking
-    // Pure time-invariant ripple: amplitude is strictly proportional to uJiggle
-    float jiggleRipple = (
-        sin(angle * 6.0 + time * 8.0) * 0.04
-      + cos(angle * 8.0 - time * 10.0) * 0.03
-      + sin(angle * 11.0 + time * 14.0) * 0.015
-    ) * uJiggle;
-
-    // Dynamic fluid wobble amplification during transition
-    float activeWobble = wobbleStrength + uJiggle * 0.12;
-
-    // 2D simplex domain warp: time progression is strictly constant (never multiplied by uJiggle)
+    // 2D simplex domain warp: coordinates stay bounded via snoise3Loop
     vec2 p = uv * noiseScale;
     vec2 noiseOffset = vec2(
-      snoise3(vec3(p, time * 0.65)),
-      snoise3(vec3(p + vec2(43.12, 17.54), time * 0.65))
-    ) * (activeWobble * 0.45);
+      snoise3Loop(p, uNoiseTime * 0.65, 78.0),
+      snoise3Loop(p + vec2(43.12, 17.54), uNoiseTime * 0.65, 78.0)
+    ) * (wobbleStrength * 0.45);
 
     vec2 warpedUv = uv + noiseOffset;
     float len = length(warpedUv);
-    float rawLen = length(uv);
-    float invLen = len > 0.0 ? 1.0 / len : 0.0;
-
-    // Breathing pulse
-    float pulse = sin(time * 1.8) * 0.06 + cos(time * 2.7) * 0.03;
 
     // Internal noise field
-    float n0 = snoise3(vec3(warpedUv * noiseScale, time * 0.5)) * 0.5 + 0.5;
+    float n0 = snoise3Loop(warpedUv * noiseScale, uNoiseTime * 0.5, 60.0) * 0.5 + 0.5;
 
-    // Fluid wobbly boundary radius with dynamic surface jiggle
-    float dynamicRadius = 0.88 + radialWobble * activeWobble + jiggleRipple + pulse;
-    float dynamicInner = innerRadius * (1.0 + (radialWobble + jiggleRipple * 0.5) * 0.35 + pulse * 0.4);
+    // Fluid wobbly boundary radius
+    float dynamicRadius = 0.88 + radialWobble * wobbleStrength;
+    float dynamicInner = innerRadius * (1.0 + radialWobble * 0.35);
 
     float r0 = mix(dynamicInner, dynamicRadius, n0 * 0.5 + 0.25);
 
-    float d0 = distance(warpedUv, (r0 * invLen) * warpedUv);
+    float d0 = abs(len - r0);
     float v0 = light1(1.0, 8.0, d0);
     v0 *= smoothstep(r0 * 1.15, r0 * 0.85, len);
 
@@ -222,13 +222,13 @@ const fragmentShader = /* glsl */ `
     float v2 = smoothstep(dynamicRadius + 0.25, dynamicRadius - 0.12, rawLen + noiseOffset.x * 0.4);
     float v3 = smoothstep(dynamicInner - 0.15, dynamicInner + 0.1, rawLen);
 
-    vec3 col = mix(color1, color2, cl);
-    col = mix(col, color0, n0);
-    col = mix(color3, col, v0 * 0.7);
+    vec3 col = mix(vColor1, vColor2, cl);
+    col = mix(col, vColor0, n0);
+    col *= v0 * 0.7;
     col = (col + v1 * 0.85) * v2 * v3;
     col = clamp(col, 0.0, 1.0);
 
-    return extractAlpha(col);
+    return vec4(col, max(max(col.r, col.g), col.b));
   }
 
   void main() {
@@ -248,27 +248,29 @@ const fragmentShader = /* glsl */ `
     float c = cos(rot);
     uv = vec2(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
 
-    vec4 col = draw(uv);
-    gl_FragColor = vec4(col.rgb * col.a, col.a);
+    gl_FragColor = draw(uv);
   }
 `;
 
-/** Internal scene component for the gradient fullscreen shader. */
+const TRIG_PERIOD = Math.PI * 20;
+const NOISE_PERIOD = 120;
+const TWO_PI = Math.PI * 2;
+
 function GradientScene({
   config,
   scaleValue,
   reducedMotion = false,
 }: {
   config: Required<GradientOrbConfig>;
-  scaleValue?: SpringValue<number> | number;
+  scaleValue: SpringValue<number>;
   reducedMotion?: boolean;
 }) {
   const materialRef = useRef<THREE.ShaderMaterial>(null);
   const { size, viewport } = useThree();
   const rotRef = useRef(0);
-  const lastTimeRef = useRef(0);
-  const prevScaleRef = useRef(1.0);
-  const jiggleRef = useRef(0);
+  const trigTimeRef = useRef(1.0);
+  const noiseTimeRef = useRef(1.0);
+  const lastTimeRef = useRef<number | null>(null);
 
   const geometry = useMemo(() => {
     const geo = new THREE.BufferGeometry();
@@ -283,77 +285,56 @@ function GradientScene({
 
   const uniforms = useMemo(
     () => ({
-      iTime: { value: 0 },
-      iResolution: { value: new THREE.Vector3(size.width, size.height, 1) },
+      iTime: { value: 1.0 },
+      uNoiseTime: { value: 1.0 },
+      iResolution: {
+        value: new THREE.Vector3(size.width * viewport.dpr, size.height * viewport.dpr, size.width / size.height),
+      },
       hue: { value: config.hue },
       rot: { value: 0 },
       noiseScale: { value: config.noiseScale },
       innerRadius: { value: config.innerRadius },
       wobbleStrength: { value: config.wobbleStrength },
-      wobbleSpeed: { value: config.wobbleSpeed },
-      uScale: { value: 1.0 },
-      uJiggle: { value: 0.0 },
+      uScale: { value: scaleValue.get() },
       uScaleFactor: { value: config.scaleFactor },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [config],
+    [],
   );
 
   useFrame((state) => {
     if (!materialRef.current) return;
 
     const t = state.clock.elapsedTime;
+    const currentScale = scaleValue.get();
 
-    // Guard initial frame against large clock delta on mount/refresh
-    if (lastTimeRef.current === 0) {
+    // Initialize ref on first frame without skipping uniform sync
+    if (lastTimeRef.current === null) {
       lastTimeRef.current = t;
-      const initialScale =
-        typeof scaleValue === "number"
-          ? scaleValue
-          : scaleValue && typeof scaleValue === "object" && "get" in scaleValue
-            ? (scaleValue.get() as number)
-            : 1.0;
-      prevScaleRef.current = initialScale;
-      return;
     }
 
-    const dt = Math.min(Math.max(t - lastTimeRef.current, 0.001), 0.05);
+    const dt = Math.min(Math.max(t - lastTimeRef.current, 0), 0.05);
     lastTimeRef.current = t;
 
-    if (!reducedMotion) {
-      rotRef.current += dt * config.rotationSpeed;
+    if (!reducedMotion && dt > 0) {
+      rotRef.current = (rotRef.current + dt * config.rotationSpeed) % TWO_PI;
+      const wobbleDelta = dt * config.wobbleSpeed;
+      trigTimeRef.current = (trigTimeRef.current + wobbleDelta) % TRIG_PERIOD;
+      noiseTimeRef.current = (noiseTimeRef.current + wobbleDelta) % NOISE_PERIOD;
     }
 
     const u = materialRef.current.uniforms;
-    if (!u.iTime || !u.hue || !u.rot || !u.iResolution || !u.uScale || !u.uJiggle || !u.uScaleFactor) return;
-    u.iTime.value = reducedMotion ? 1.0 : t;
+    if (!u.iTime || !u.uNoiseTime || !u.hue || !u.rot || !u.iResolution || !u.uScale || !u.uScaleFactor) return;
+    u.iTime.value = trigTimeRef.current;
+    u.uNoiseTime.value = noiseTimeRef.current;
     u.hue.value = config.hue;
     u.rot.value = rotRef.current;
     u.noiseScale.value = config.noiseScale;
     u.innerRadius.value = config.innerRadius;
     u.wobbleStrength.value = reducedMotion ? config.wobbleStrength * 0.3 : config.wobbleStrength;
-    u.wobbleSpeed.value = reducedMotion ? 0 : config.wobbleSpeed;
     u.uScaleFactor.value = config.scaleFactor;
     u.iResolution.value.set(size.width * viewport.dpr, size.height * viewport.dpr, size.width / size.height);
-
-    // Read current spring scale smoothly on every frame without React re-renders
-    const currentScale =
-      typeof scaleValue === "number"
-        ? scaleValue
-        : scaleValue && typeof scaleValue === "object" && "get" in scaleValue
-          ? (scaleValue.get() as number)
-          : 1.0;
     u.uScale.value = currentScale;
-
-    // Dynamic jiggle velocity tracking: excites consistent ripples during scale changes
-    const scaleDiff = Math.abs(currentScale - prevScaleRef.current);
-    const scaleVelocity = scaleDiff / dt;
-    prevScaleRef.current = currentScale;
-
-    const targetJiggle = reducedMotion ? 0 : Math.min(scaleVelocity * 0.9, 0.8);
-    const lerpRate = targetJiggle > jiggleRef.current ? 30 : 8;
-    jiggleRef.current += (targetJiggle - jiggleRef.current) * Math.min(dt * lerpRate, 1.0);
-    u.uJiggle.value = jiggleRef.current;
   });
 
   return (
@@ -364,6 +345,7 @@ function GradientScene({
         fragmentShader={fragmentShader}
         uniforms={uniforms}
         transparent
+        // premultipliedAlpha
         depthWrite={false}
         depthTest={false}
       />
@@ -374,15 +356,17 @@ function GradientScene({
 export interface GradientOrbProps {
   config?: GradientOrbConfig;
   className?: string;
-  /** Custom react-spring SpringValue or number to control blob scale without CSS */
-  scale?: SpringValue<number> | number;
-  /** Or pass isHovered directly so GradientOrb drives react-spring expansion internally */
+  /** Target orb scale animated internally via react-spring (overrides isHovered) */
+  scale?: number;
+  /** Or pass isHovered directly to animate between 1.0 and 1.15 */
   isHovered?: boolean;
+  /** Optional react-spring physics overrides */
+  springConfig?: { tension?: number; friction?: number; precision?: number };
 }
 
 /**
  * Glowing shader orb with noise-based 3-color mixing, YIQ hue rotation,
- * breathing pulse, constant rotation, and react-spring controlled expansion —
+ * constant rotation, and react-spring controlled expansion —
  * all rendered on GPU as a single fullscreen triangle without CSS scaling.
  *
  * Performance-tuned:
@@ -391,11 +375,12 @@ export interface GradientOrbProps {
  * - IntersectionObserver pauses frameloop when scrolled out of viewport
  * - Respects prefers-reduced-motion
  */
-export function GradientOrb({
+export const GradientOrb = memo(function GradientOrb({
   config: configOverrides,
   className = "",
-  scale: externalScale,
+  scale: targetScale,
   isHovered = false,
+  springConfig,
 }: GradientOrbProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
@@ -427,17 +412,14 @@ export function GradientOrb({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const config = useMemo(() => ({ ...defaults, ...configOverrides }), [configKey]);
 
-  // Spring physics with subtle jiggle bounce for natural expansion and contraction
-  const { internalScale } = useSpring({
-    internalScale: isHovered ? 1.15 : 1.0,
+  const { springScale } = useSpring({
+    springScale: targetScale ?? (isHovered ? 1.15 : 1.0),
     config: {
-      tension: 260,
-      friction: 16,
-      precision: 0.001,
+      tension: springConfig?.tension ?? 260,
+      friction: springConfig?.friction ?? 16,
+      precision: springConfig?.precision ?? 0.001,
     },
   });
-
-  const effectiveScale = externalScale ?? internalScale;
 
   if (!mounted) {
     return (
@@ -461,14 +443,16 @@ export function GradientOrb({
         gl={{
           antialias: false,
           alpha: isTransparent,
+          depth: false,
+          stencil: false,
           powerPreference: "high-performance",
         }}
         dpr={[1, 1.5]}
         frameloop={isVisible && !reducedMotion ? "always" : "demand"}
       >
         {!isTransparent && <color attach="background" args={[config.background]} />}
-        <GradientScene config={config} scaleValue={effectiveScale} reducedMotion={reducedMotion} />
+        <GradientScene config={config} scaleValue={springScale} reducedMotion={reducedMotion} />
       </Canvas>
     </div>
   );
-}
+});
