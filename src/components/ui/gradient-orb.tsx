@@ -1,9 +1,6 @@
 "use client";
 
 import { memo, useRef, useMemo, useEffect, useState } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import * as THREE from "three";
-import { useSpring, SpringValue } from "@react-spring/web";
 
 /**
  * Configuration options for the gradient orb.
@@ -49,6 +46,7 @@ const defaults: Required<GradientOrbConfig> = {
  * hue-rotated palette colors once per vertex instead of per pixel.
  */
 const vertexShader = /* glsl */ `
+  attribute vec2 position;
   uniform float hue;
 
   varying vec2 vUv;
@@ -86,11 +84,11 @@ const vertexShader = /* glsl */ `
   }
 
   void main() {
-    vUv = uv;
+    vUv = position * 0.5 + 0.5;
     vColor0 = adjustHue(baseColor0, hue);
     vColor1 = adjustHue(baseColor1, hue);
     vColor2 = adjustHue(baseColor2, hue);
-    gl_Position = vec4(position.xy, 0.0, 1.0);
+    gl_Position = vec4(position, 0.0, 1.0);
   }
 `;
 
@@ -255,125 +253,35 @@ const fragmentShader = /* glsl */ `
 const TRIG_PERIOD = Math.PI * 20;
 const NOISE_PERIOD = 120;
 const TWO_PI = Math.PI * 2;
+const FULLSCREEN_TRIANGLE = new Float32Array([-1, -1, 3, -1, -1, 3]);
 
-function GradientScene({
-  config,
-  scaleValue,
-  reducedMotion = false,
-}: {
-  config: Required<GradientOrbConfig>;
-  scaleValue: SpringValue<number>;
-  reducedMotion?: boolean;
-}) {
-  const materialRef = useRef<THREE.ShaderMaterial>(null);
-  const { size, viewport } = useThree();
-  const rotRef = useRef(0);
-  const trigTimeRef = useRef(1.0);
-  const noiseTimeRef = useRef(1.0);
-  const lastTimeRef = useRef<number | null>(null);
-
-  const geometry = useMemo(() => {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
-    return geo;
-  }, []);
-
-  useEffect(() => {
-    return () => geometry.dispose();
-  }, [geometry]);
-
-  const uniforms = useMemo(
-    () => ({
-      iTime: { value: 1.0 },
-      uNoiseTime: { value: 1.0 },
-      iResolution: {
-        value: new THREE.Vector3(size.width * viewport.dpr, size.height * viewport.dpr, size.width / size.height),
-      },
-      hue: { value: config.hue },
-      rot: { value: 0 },
-      noiseScale: { value: config.noiseScale },
-      innerRadius: { value: config.innerRadius },
-      wobbleStrength: { value: config.wobbleStrength },
-      uScale: { value: scaleValue.get() },
-      uScaleFactor: { value: config.scaleFactor },
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
-
-  useFrame((state) => {
-    if (!materialRef.current) return;
-
-    const t = state.clock.elapsedTime;
-    const currentScale = scaleValue.get();
-
-    // Initialize ref on first frame without skipping uniform sync
-    if (lastTimeRef.current === null) {
-      lastTimeRef.current = t;
-    }
-
-    const dt = Math.min(Math.max(t - lastTimeRef.current, 0), 0.05);
-    lastTimeRef.current = t;
-
-    if (!reducedMotion && dt > 0) {
-      rotRef.current = (rotRef.current + dt * config.rotationSpeed) % TWO_PI;
-      const wobbleDelta = dt * config.wobbleSpeed;
-      trigTimeRef.current = (trigTimeRef.current + wobbleDelta) % TRIG_PERIOD;
-      noiseTimeRef.current = (noiseTimeRef.current + wobbleDelta) % NOISE_PERIOD;
-    }
-
-    const u = materialRef.current.uniforms;
-    if (!u.iTime || !u.uNoiseTime || !u.hue || !u.rot || !u.iResolution || !u.uScale || !u.uScaleFactor) return;
-    u.iTime.value = trigTimeRef.current;
-    u.uNoiseTime.value = noiseTimeRef.current;
-    u.hue.value = config.hue;
-    u.rot.value = rotRef.current;
-    u.noiseScale.value = config.noiseScale;
-    u.innerRadius.value = config.innerRadius;
-    u.wobbleStrength.value = reducedMotion ? config.wobbleStrength * 0.3 : config.wobbleStrength;
-    u.uScaleFactor.value = config.scaleFactor;
-    u.iResolution.value.set(size.width * viewport.dpr, size.height * viewport.dpr, size.width / size.height);
-    u.uScale.value = currentScale;
-  });
-
-  return (
-    <mesh geometry={geometry} frustumCulled={false}>
-      <shaderMaterial
-        ref={materialRef}
-        vertexShader={vertexShader}
-        fragmentShader={fragmentShader}
-        uniforms={uniforms}
-        transparent
-        // premultipliedAlpha
-        depthWrite={false}
-        depthTest={false}
-      />
-    </mesh>
-  );
+function compileShader(gl: WebGLRenderingContext, type: number, source: string): WebGLShader | null {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
 }
 
 export interface GradientOrbProps {
   config?: GradientOrbConfig;
   className?: string;
-  /** Target orb scale animated internally via react-spring (overrides isHovered) */
+  /** Target orb scale animated internally via damped spring */
   scale?: number;
   /** Or pass isHovered directly to animate between 1.0 and 1.15 */
   isHovered?: boolean;
-  /** Optional react-spring physics overrides */
+  /** Optional spring physics overrides */
   springConfig?: { tension?: number; friction?: number; precision?: number };
 }
 
 /**
  * Glowing shader orb with noise-based 3-color mixing, YIQ hue rotation,
- * constant rotation, and react-spring controlled expansion —
- * all rendered on GPU as a single fullscreen triangle without CSS scaling.
- *
- * Performance-tuned:
- * - Antialias disabled on fullscreen quad (smoothstep handled in shader)
- * - DPR clamped to [1, 1.5] for high-DPI fillrate efficiency
- * - IntersectionObserver pauses frameloop when scrolled out of viewport
- * - Respects prefers-reduced-motion
+ * constant rotation, and damped-spring expansion — rendered directly via WebGL
+ * on a single fullscreen triangle with explicit resource disposal on unmount.
  */
 export const GradientOrb = memo(function GradientOrb({
   config: configOverrides,
@@ -383,54 +291,263 @@ export const GradientOrb = memo(function GradientOrb({
   springConfig,
 }: GradientOrbProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const [mounted, setMounted] = useState(false);
-  const [isVisible, setIsVisible] = useState(true);
-  const [reducedMotion, setReducedMotion] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReducedMotion(mql.matches);
-    const handler = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
-    mql.addEventListener("change", handler);
-    return () => mql.removeEventListener("change", handler);
-  }, []);
-
-  useEffect(() => {
-    if (!containerRef.current || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setIsVisible(entry.isIntersecting);
-      },
-      { threshold: 0.05 },
-    );
-    observer.observe(containerRef.current);
-    return () => observer.disconnect();
-  }, [mounted]);
 
   const configKey = JSON.stringify(configOverrides);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const config = useMemo(() => ({ ...defaults, ...configOverrides }), [configKey]);
+  const desiredScale = targetScale ?? (isHovered ? 1.15 : 1.0);
+  const tension = springConfig?.tension ?? 260;
+  const friction = springConfig?.friction ?? 16;
+  const precision = springConfig?.precision ?? 0.001;
 
-  const { springScale } = useSpring({
-    springScale: targetScale ?? (isHovered ? 1.15 : 1.0),
-    config: {
-      tension: springConfig?.tension ?? 260,
-      friction: springConfig?.friction ?? 16,
-      precision: springConfig?.precision ?? 0.001,
-    },
+  const stateRef = useRef({
+    config,
+    desiredScale,
+    tension,
+    friction,
+    precision,
+    isVisible: true,
+    reducedMotion: false,
+    scheduleDraw: null as (() => void) | null,
   });
+
+  stateRef.current.config = config;
+  stateRef.current.desiredScale = desiredScale;
+  stateRef.current.tension = tension;
+  stateRef.current.friction = friction;
+  stateRef.current.precision = precision;
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  // Trigger an on-demand draw when props update while paused (offscreen or reduced-motion)
+  useEffect(() => {
+    stateRef.current.scheduleDraw?.();
+  }, [config, desiredScale]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const gl = canvas.getContext("webgl", {
+      antialias: false,
+      alpha: true,
+      depth: false,
+      stencil: false,
+      powerPreference: "high-performance",
+    });
+    if (!gl) return;
+
+    const vs = compileShader(gl, gl.VERTEX_SHADER, vertexShader);
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragmentShader);
+    const program = vs && fs ? gl.createProgram() : null;
+    if (!vs || !fs || !program) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return;
+    }
+
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return;
+    }
+
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, FULLSCREEN_TRIANGLE, gl.STATIC_DRAW);
+
+    const posLoc = gl.getAttribLocation(program, "position");
+    const uLoc = {
+      hue: gl.getUniformLocation(program, "hue"),
+      iTime: gl.getUniformLocation(program, "iTime"),
+      uNoiseTime: gl.getUniformLocation(program, "uNoiseTime"),
+      iResolution: gl.getUniformLocation(program, "iResolution"),
+      rot: gl.getUniformLocation(program, "rot"),
+      noiseScale: gl.getUniformLocation(program, "noiseScale"),
+      innerRadius: gl.getUniformLocation(program, "innerRadius"),
+      wobbleStrength: gl.getUniformLocation(program, "wobbleStrength"),
+      uScale: gl.getUniformLocation(program, "uScale"),
+      uScaleFactor: gl.getUniformLocation(program, "uScaleFactor"),
+    };
+
+    gl.useProgram(program);
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.clearColor(0, 0, 0, 0);
+
+    let disposed = false;
+    let rafId: number | null = null;
+    let lastTimeMs: number | null = null;
+    let rot = 0;
+    let trigTime = 1.0;
+    let noiseTime = 1.0;
+    let currentScale = stateRef.current.desiredScale;
+    let velocity = 0;
+    let width = Math.max(1, container.clientWidth);
+    let height = Math.max(1, container.clientHeight);
+    let dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 1.5);
+
+    const syncCanvasSize = () => {
+      dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 1.5);
+      const pxW = Math.max(1, Math.round(width * dpr));
+      const pxH = Math.max(1, Math.round(height * dpr));
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW;
+        canvas.height = pxH;
+      }
+      gl.viewport(0, 0, pxW, pxH);
+    };
+
+    const drawFrame = (dt: number) => {
+      const s = stateRef.current;
+      const cfg = s.config;
+
+      if (s.reducedMotion) {
+        currentScale = s.desiredScale;
+        velocity = 0;
+      } else if (dt > 0) {
+        rot = (rot + dt * cfg.rotationSpeed) % TWO_PI;
+        const wobbleDelta = dt * cfg.wobbleSpeed;
+        trigTime = (trigTime + wobbleDelta) % TRIG_PERIOD;
+        noiseTime = (noiseTime + wobbleDelta) % NOISE_PERIOD;
+
+        // Sub-stepped spring integration for stability under high tension
+        const steps = Math.max(1, Math.ceil(dt / 0.008));
+        const subDt = dt / steps;
+        for (let i = 0; i < steps; i++) {
+          const force = -s.tension * (currentScale - s.desiredScale) - s.friction * velocity;
+          velocity += force * subDt;
+          currentScale += velocity * subDt;
+        }
+        if (Math.abs(currentScale - s.desiredScale) < s.precision && Math.abs(velocity) < s.precision) {
+          currentScale = s.desiredScale;
+          velocity = 0;
+        }
+      }
+
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform1f(uLoc.hue, cfg.hue);
+      gl.uniform1f(uLoc.iTime, trigTime);
+      gl.uniform1f(uLoc.uNoiseTime, noiseTime);
+      gl.uniform3f(uLoc.iResolution, canvas.width, canvas.height, width / height);
+      gl.uniform1f(uLoc.rot, rot);
+      gl.uniform1f(uLoc.noiseScale, cfg.noiseScale);
+      gl.uniform1f(uLoc.innerRadius, cfg.innerRadius);
+      gl.uniform1f(uLoc.wobbleStrength, s.reducedMotion ? cfg.wobbleStrength * 0.3 : cfg.wobbleStrength);
+      gl.uniform1f(uLoc.uScale, currentScale);
+      gl.uniform1f(uLoc.uScaleFactor, cfg.scaleFactor);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+
+    const tick = (nowMs: number) => {
+      if (disposed) return;
+      rafId = null;
+
+      if (lastTimeMs === null) lastTimeMs = nowMs;
+      const dt = Math.min(Math.max((nowMs - lastTimeMs) / 1000, 0), 0.05);
+      lastTimeMs = nowMs;
+
+      drawFrame(dt);
+
+      if (stateRef.current.isVisible && !stateRef.current.reducedMotion) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        lastTimeMs = null;
+      }
+    };
+
+    const scheduleDraw = () => {
+      if (disposed || rafId !== null) return;
+      rafId = requestAnimationFrame(tick);
+    };
+    stateRef.current.scheduleDraw = scheduleDraw;
+
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    stateRef.current.reducedMotion = mql.matches;
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      stateRef.current.reducedMotion = e.matches;
+      lastTimeMs = null;
+      scheduleDraw();
+    };
+    mql.addEventListener("change", onMotionChange);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(([entry]) => {
+        if (!entry) return;
+        width = Math.max(1, entry.contentRect.width);
+        height = Math.max(1, entry.contentRect.height);
+        syncCanvasSize();
+        drawFrame(0);
+      });
+      resizeObserver.observe(container);
+    }
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      intersectionObserver = new IntersectionObserver(
+        ([entry]) => {
+          stateRef.current.isVisible = entry.isIntersecting;
+          if (entry.isIntersecting) {
+            lastTimeMs = null;
+            scheduleDraw();
+          } else if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+            lastTimeMs = null;
+          }
+        },
+        { threshold: 0.05 },
+      );
+      intersectionObserver.observe(container);
+    }
+
+    syncCanvasSize();
+    drawFrame(0);
+    if (stateRef.current.isVisible && !stateRef.current.reducedMotion) {
+      scheduleDraw();
+    }
+
+    return () => {
+      disposed = true;
+      stateRef.current.scheduleDraw = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      mql.removeEventListener("change", onMotionChange);
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+      if (buffer) gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!canvas.isConnected) {
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      }
+    };
+  }, [mounted]);
+
+  const isTransparent = config.background === "transparent";
 
   if (!mounted) {
     return (
       <div
         className={`w-full h-full ${className}`}
-        style={{ background: config.background === "transparent" ? undefined : config.background }}
+        style={{ background: isTransparent ? undefined : config.background }}
       />
     );
   }
-
-  const isTransparent = config.background === "transparent";
 
   return (
     <div
@@ -438,21 +555,7 @@ export const GradientOrb = memo(function GradientOrb({
       className={`w-full h-full ${className}`}
       style={{ background: isTransparent ? undefined : config.background, contain: "strict" }}
     >
-      {/* Camera is unused — the vertex shader outputs clip-space positions directly */}
-      <Canvas
-        gl={{
-          antialias: false,
-          alpha: isTransparent,
-          depth: false,
-          stencil: false,
-          powerPreference: "high-performance",
-        }}
-        dpr={[1, 1.5]}
-        frameloop={isVisible && !reducedMotion ? "always" : "demand"}
-      >
-        {!isTransparent && <color attach="background" args={[config.background]} />}
-        <GradientScene config={config} scaleValue={springScale} reducedMotion={reducedMotion} />
-      </Canvas>
+      <canvas ref={canvasRef} className="block w-full h-full" />
     </div>
   );
 });

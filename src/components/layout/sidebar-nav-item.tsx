@@ -3,7 +3,6 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { handleGlowMouseEnter, handleGlowMouseMove, handleGlowMouseLeave } from "@/lib/interactive-glow";
 import type { NavItem } from "./sidebar-navigation.types";
-import { useRouter } from "next/router";
 
 const NAV_MUTED_COLOR = "text-(--sidebar-nav-muted)";
 
